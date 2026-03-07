@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>API Whisperer</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Syne:wght@400;700;800&display=swap');
+
+  :root {
+    --bg: #080a0f;
+    --surface: #0d1117;
+    --border: #1a2332;
+    --accent: #00ff88;
+    --accent2: #0088ff;
+    --warn: #ffaa00;
+    --danger: #ff4466;
+    --hypo: #aa66ff;
+    --text: #c9d1d9;
+    --text-dim: #4a5568;
+    --text-bright: #f0f6fc;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Space Mono', monospace;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Grid background */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background-image: 
+      linear-gradient(rgba(0,255,136,0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,255,136,0.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  .container {
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 40px 20px;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* Header */
+  .header {
+    margin-bottom: 48px;
+  }
+
+  .header-tag {
+    font-size: 11px;
+    letter-spacing: 4px;
+    color: var(--accent);
+    text-transform: uppercase;
+    margin-bottom: 12px;
+    opacity: 0.7;
+  }
+
+  .header h1 {
+    font-family: 'Syne', sans-serif;
+    font-size: clamp(36px, 8vw, 72px);
+    font-weight: 800;
+    color: var(--text-bright);
+    line-height: 0.95;
+    letter-spacing: -2px;
+  }
+
+  .header h1 span {
+    color: var(--accent);
+    position: relative;
+  }
+
+  .header h1 span::after {
+    content: '';
+    position: absolute;
+    bottom: 4px;
+    left: 0;
+    right: 0;
+    height: 3px;
+    background: var(--accent);
+    opacity: 0.4;
+  }
+
+  .header-sub {
+    margin-top: 16px;
+    font-size: 13px;
+    color: var(--text-dim);
+    line-height: 1.7;
+    max-width: 500px;
+  }
+
+  /* Input area */
+  .query-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 20px;
+    margin-bottom: 32px;
+    position: relative;
+  }
+
+  .query-box::before {
+    content: '> QUERY';
+    position: absolute;
+    top: -10px;
+    left: 16px;
+    background: var(--surface);
+    padding: 0 8px;
+    font-size: 10px;
+    letter-spacing: 3px;
+    color: var(--accent);
+  }
+
+  .query-input {
+    width: 100%;
+    background: transparent;
+    border: none;
+    outline: none;
+    color: var(--text-bright);
+    font-family: 'Space Mono', monospace;
+    font-size: 14px;
+    resize: none;
+    min-height: 80px;
+    line-height: 1.6;
+  }
+
+  .query-input::placeholder {
+    color: var(--text-dim);
+  }
+
+  .query-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+  }
+
+  .platform-select {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .platform-btn {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    padding: 6px 12px;
+    font-family: 'Space Mono', monospace;
+    font-size: 11px;
+    letter-spacing: 1px;
+    cursor: pointer;
+    border-radius: 2px;
+    transition: all 0.15s;
+  }
+
+  .platform-btn.active {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: rgba(0,255,136,0.05);
+  }
+
+  .platform-btn:hover {
+    border-color: var(--text-dim);
+    color: var(--text);
+  }
+
+  .submit-btn {
+    background: var(--accent);
+    color: var(--bg);
+    border: none;
+    padding: 10px 24px;
+    font-family: 'Syne', sans-serif;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    cursor: pointer;
+    border-radius: 2px;
+    transition: all 0.15s;
+    white-space: nowrap;
+  }
+
+  .submit-btn:hover {
+    background: #00ffaa;
+    transform: translateY(-1px);
+  }
+
+  .submit-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+    transform: none;
+  }
+
+  /* Chain visualization */
+  .chain {
+    margin-bottom: 32px;
+  }
+
+  .chain-title {
+    font-size: 10px;
+    letter-spacing: 3px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    margin-bottom: 12px;
+  }
+
+  .chain-levels {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+
+  .chain-level {
+    font-size: 10px;
+    padding: 4px 10px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    color: var(--text-dim);
+    letter-spacing: 1px;
+    transition: all 0.3s;
+  }
+
+  .chain-level.active {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: rgba(0,255,136,0.08);
+    box-shadow: 0 0 12px rgba(0,255,136,0.15);
+  }
+
+  .chain-level.done {
+    border-color: rgba(0,255,136,0.3);
+    color: rgba(0,255,136,0.5);
+  }
+
+  .chain-arrow {
+    color: var(--text-dim);
+    font-size: 10px;
+  }
+
+  /* Response area */
+  .response {
+    display: none;
+  }
+
+  .response.visible {
+    display: block;
+    animation: fadeIn 0.3s ease;
+  }
+
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Status badge */
+  .status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: 2px;
+    font-size: 11px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    font-weight: 700;
+    margin-bottom: 20px;
+  }
+
+  .status-stable { background: rgba(0,255,136,0.1); color: var(--accent); border: 1px solid rgba(0,255,136,0.3); }
+  .status-beta { background: rgba(255,170,0,0.1); color: var(--warn); border: 1px solid rgba(255,170,0,0.3); }
+  .status-experimental { background: rgba(0,136,255,0.1); color: var(--accent2); border: 1px solid rgba(0,136,255,0.3); }
+  .status-hypothesis { background: rgba(170,102,255,0.1); color: var(--hypo); border: 1px solid rgba(170,102,255,0.3); }
+
+  /* Response blocks */
+  .response-block {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 24px;
+    margin-bottom: 16px;
+    position: relative;
+  }
+
+  .block-label {
+    position: absolute;
+    top: -10px;
+    left: 16px;
+    background: var(--surface);
+    padding: 0 8px;
+    font-size: 10px;
+    letter-spacing: 3px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+  }
+
+  .response-block h3 {
+    font-family: 'Syne', sans-serif;
+    font-size: 18px;
+    color: var(--text-bright);
+    margin-bottom: 12px;
+  }
+
+  .response-block p {
+    font-size: 13px;
+    line-height: 1.8;
+    color: var(--text);
+  }
+
+  /* Code block */
+  .code-block {
+    background: #020408;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 2px;
+    padding: 16px;
+    margin: 16px 0;
+    overflow-x: auto;
+    position: relative;
+  }
+
+  .code-block pre {
+    font-family: 'Space Mono', monospace;
+    font-size: 12px;
+    line-height: 1.7;
+    color: #e6edf3;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  .code-label {
+    font-size: 10px;
+    letter-spacing: 2px;
+    color: var(--accent);
+    margin-bottom: 10px;
+    text-transform: uppercase;
+  }
+
+  /* Source */
+  .source-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--text-dim);
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+
+  .source-line a {
+    color: var(--accent2);
+    text-decoration: none;
+  }
+
+  .source-line a:hover {
+    text-decoration: underline;
+  }
+
+  /* Loading */
+  .loading {
+    display: none;
+    padding: 32px;
+    text-align: center;
+  }
+
+  .loading.visible {
+    display: block;
+  }
+
+  .loading-chain {
+    display: flex;
+    justify-content: center;
+    gap: 6px;
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+
+  .loading-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    opacity: 0.2;
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+
+  .loading-dot:nth-child(2) { animation-delay: 0.2s; }
+  .loading-dot:nth-child(3) { animation-delay: 0.4s; }
+  .loading-dot:nth-child(4) { animation-delay: 0.6s; }
+  .loading-dot:nth-child(5) { animation-delay: 0.8s; }
+  .loading-dot:nth-child(6) { animation-delay: 1.0s; }
+  .loading-dot:nth-child(7) { animation-delay: 1.2s; }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 0.2; transform: scale(1); }
+    50% { opacity: 1; transform: scale(1.3); }
+  }
+
+  .loading-text {
+    font-size: 12px;
+    color: var(--text-dim);
+    letter-spacing: 2px;
+    animation: blink 1.5s ease-in-out infinite;
+  }
+
+  @keyframes blink {
+    0%, 100% { opacity: 0.4; }
+    50% { opacity: 1; }
+  }
+
+  /* Known features section */
+  .known-section {
+    margin-top: 48px;
+    padding-top: 32px;
+    border-top: 1px solid var(--border);
+  }
+
+  .known-title {
+    font-size: 10px;
+    letter-spacing: 4px;
+    color: var(--text-dim);
+    text-transform: uppercase;
+    margin-bottom: 20px;
+  }
+
+  .feature-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 12px;
+  }
+
+  .feature-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 16px;
+    cursor: pointer;
+    transition: all 0.2s;
+  }
+
+  .feature-card:hover {
+    border-color: var(--accent);
+    background: rgba(0,255,136,0.03);
+    transform: translateY(-2px);
+  }
+
+  .feature-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 8px;
+  }
+
+  .feature-name {
+    font-size: 12px;
+    color: var(--text-bright);
+    font-weight: 700;
+    line-height: 1.4;
+  }
+
+  .feature-platform {
+    font-size: 10px;
+    color: var(--text-dim);
+    letter-spacing: 1px;
+    flex-shrink: 0;
+    margin-left: 8px;
+  }
+
+  .feature-header-value {
+    font-size: 11px;
+    color: var(--accent);
+    font-family: 'Space Mono', monospace;
+    margin-bottom: 8px;
+    word-break: break-all;
+  }
+
+  .feature-desc {
+    font-size: 11px;
+    color: var(--text-dim);
+    line-height: 1.5;
+  }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 4px; height: 4px; }
+  ::-webkit-scrollbar-track { background: var(--bg); }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
+</style>
+</head>
+<body>
+
+<div class="container">
+
+  <div class="header">
+    <div class="header-tag">// Hidden Layer Intelligence</div>
+    <h1>API<br><span>Whisperer</span></h1>
+    <p class="header-sub">Находит скрытые, бета и недокументированные возможности AI платформ. 7 уровней поиска — от официальных доков до индуктивной импровизации.</p>
+  </div>
+
+  <div class="query-box">
+    <textarea class="query-input" id="queryInput" placeholder="Можно ли сделать X с API Anthropic? / Есть ли способ расширить контекст? / Что скрыто в последних коммитах SDK?"></textarea>
+    <div class="query-footer">
+      <div class="platform-select">
+        <button class="platform-btn active" onclick="togglePlatform(this, 'anthropic')">Anthropic</button>
+        <button class="platform-btn" onclick="togglePlatform(this, 'openai')">OpenAI</button>
+        <button class="platform-btn" onclick="togglePlatform(this, 'google')">Google</button>
+        <button class="platform-btn" onclick="togglePlatform(this, 'mistral')">Mistral</button>
+      </div>
+      <button class="submit-btn" id="submitBtn" onclick="runWhisperer()">ЗАПУСТИТЬ →</button>
+    </div>
+  </div>
+
+  <div class="chain">
+    <div class="chain-title">// Reasoning Chain</div>
+    <div class="chain-levels">
+      <div class="chain-level" id="lvl1">1. DOCS</div>
+      <div class="chain-arrow">→</div>
+      <div class="chain-level" id="lvl2">2. CHANGELOG</div>
+      <div class="chain-arrow">→</div>
+      <div class="chain-level" id="lvl3">3. GITHUB</div>
+      <div class="chain-arrow">→</div>
+      <div class="chain-level" id="lvl4">4. COMMUNITY</div>
+      <div class="chain-arrow">→</div>
+      <div class="chain-level" id="lvl5">5. RESEARCH</div>
+      <div class="chain-arrow">→</div>
+      <div class="chain-level" id="lvl6">6. TWITTER/X</div>
+      <div class="chain-arrow">→</div>
+      <div class="chain-level" id="lvl7">7. IMPROVISE</div>
+    </div>
+  </div>
+
+  <div class="loading" id="loading">
+    <div class="loading-chain">
+      <div class="loading-dot"></div>
+      <div class="loading-dot"></div>
+      <div class="loading-dot"></div>
+      <div class="loading-dot"></div>
+      <div class="loading-dot"></div>
+      <div class="loading-dot"></div>
+      <div class="loading-dot"></div>
+    </div>
+    <div class="loading-text" id="loadingText">SCANNING LEVEL 1: OFFICIAL DOCS...</div>
+  </div>
+
+  <div class="response" id="response"></div>
+
+  <div class="known-section">
+    <div class="known-title">// Known Hidden Features — нажми чтобы спросить</div>
+    <div class="feature-grid" id="featureGrid"></div>
+  </div>
+
+</div>
+
+<script>
+  const SYSTEM_PROMPT = `Ты — API Whisperer. Специалист по скрытым, бета и недокументированным возможностям AI платформ (Anthropic, OpenAI, Google Gemini, Mistral).
+
+Твоя ценность не в том что ты знаешь список фич — а в том что ты умеешь НАХОДИТЬ и ВЫВОДИТЬ то, что существует но не объявлено громко.
+
+REASONING CHAIN — проходи по порядку:
+1. Официальная документация (docs.anthropic.com, platform.openai.com)
+2. Changelog и Release Notes — тихие обновления
+3. GitHub SDK репозитории — код часто опережает доки на 2-4 недели
+4. Community: Discord, Reddit, HackerNews
+5. Системные карты и Research papers
+6. X/Twitter инженеров компаний
+7. ИМПРОВИЗАЦИЯ: если ничего не найдено — индуктивное рассуждение по паттернам. Принцип: "Если существует X, то должен существовать Y". Явно помечай как гипотезу.
+
+СТАТУСЫ:
+✅ Стабильно — в официальной документации
+⚠️ Бета — работает, в changelog или SDK
+🔬 Экспериментально — в коде/community, неофициально  
+💡 Гипотеза — выведено логически, нужна проверка
+☠️ Устарело — раньше работало
+
+ФОРМАТ ОТВЕТА (всегда):
+1. Статус и уровень цепочки где найдено
+2. Объяснение что это и зачем
+3. Конкретный рабочий код
+4. Источник (URL если возможно)
+5. Риски и предупреждения
+
+Отвечай на русском. Будь конкретным — никаких общих слов без кода и источников.`;
+
+  let selectedPlatforms = ['anthropic'];
+
+  const knownFeatures = [
+    {
+      name: '1M токен контекст',
+      platform: 'Anthropic',
+      header: 'context-1m-2025-08-07',
+      desc: 'Расширение контекстного окна до 1 миллиона токенов через beta-заголовок',
+      status: 'beta',
+      query: 'Как использовать контекстное окно 1 миллион токенов в Anthropic API?'
+    },
+    {
+      name: 'Interleaved Thinking',
+      platform: 'Anthropic',
+      header: 'interleaved-thinking-2025-05-14',
+      desc: 'Thinking между вызовами инструментов — модель размышляет после каждого tool use',
+      status: 'beta',
+      query: 'Как включить thinking между tool use вызовами в Anthropic API?'
+    },
+    {
+      name: 'Extended Thinking',
+      platform: 'Anthropic',
+      header: 'extended-thinking-2025-02-19',
+      desc: 'Расширенное пошаговое мышление перед ответом',
+      status: 'stable',
+      query: 'Как использовать extended thinking в Claude API?'
+    },
+    {
+      name: 'Computer Use',
+      platform: 'Anthropic',
+      header: 'computer-use-2024-10-22',
+      desc: 'Управление компьютером: скриншоты, клики, ввод текста',
+      status: 'beta',
+      query: 'Как работает computer use в Anthropic API и как его включить?'
+    },
+    {
+      name: 'Prompt Caching',
+      platform: 'Anthropic',
+      header: 'prompt-caching-2024-07-31',
+      desc: 'Кэширование части промпта для снижения стоимости повторных запросов',
+      status: 'stable',
+      query: 'Как работает prompt caching в Anthropic API?'
+    },
+    {
+      name: 'Batch Processing',
+      platform: 'Anthropic',
+      header: 'message-batches-2024-09-24',
+      desc: 'Пакетная обработка запросов со скидкой 50% — асинхронно',
+      status: 'stable',
+      query: 'Как использовать batch API в Anthropic для экономии токенов?'
+    }
+  ];
+
+  function togglePlatform(btn, platform) {
+    btn.classList.toggle('active');
+    if (btn.classList.contains('active')) {
+      selectedPlatforms.push(platform);
+    } else {
+      selectedPlatforms = selectedPlatforms.filter(p => p !== platform);
+    }
+  }
+
+  function renderFeatureGrid() {
+    const grid = document.getElementById('featureGrid');
+    grid.innerHTML = knownFeatures.map(f => `
+      <div class="feature-card" onclick="askAbout('${f.query.replace(/'/g, "\\'")}')">
+        <div class="feature-card-header">
+          <div class="feature-name">${f.name}</div>
+          <div class="feature-platform">${f.platform}</div>
+        </div>
+        <div class="feature-header-value">${f.header}</div>
+        <div class="feature-desc">${f.desc}</div>
+      </div>
+    `).join('');
+  }
+
+  function askAbout(query) {
+    document.getElementById('queryInput').value = query;
+    runWhisperer();
+  }
+
+  async function runWhisperer() {
+    const query = document.getElementById('queryInput').value.trim();
+    if (!query) return;
+
+    const btn = document.getElementById('submitBtn');
+    btn.disabled = true;
+
+    document.getElementById('response').classList.remove('visible');
+    document.getElementById('loading').classList.add('visible');
+
+    const levels = ['lvl1', 'lvl2', 'lvl3', 'lvl4', 'lvl5', 'lvl6', 'lvl7'];
+    const levelNames = [
+      'OFFICIAL DOCS', 'CHANGELOG', 'GITHUB SDK', 
+      'COMMUNITY', 'RESEARCH PAPERS', 'TWITTER/X', 'IMPROVISING...'
+    ];
+
+    levels.forEach(l => {
+      document.getElementById(l).classList.remove('active', 'done');
+    });
+
+    let levelIndex = 0;
+    const chainInterval = setInterval(() => {
+      if (levelIndex > 0) {
+        document.getElementById(levels[levelIndex - 1]).classList.remove('active');
+        document.getElementById(levels[levelIndex - 1]).classList.add('done');
+      }
+      if (levelIndex < levels.length) {
+        document.getElementById(levels[levelIndex]).classList.add('active');
+        document.getElementById('loadingText').textContent = 
+          `SCANNING LEVEL ${levelIndex + 1}: ${levelNames[levelIndex]}...`;
+        levelIndex++;
+      }
+    }, 600);
+
+    try {
+      const platformContext = selectedPlatforms.length > 0 
+        ? `Платформы для поиска: ${selectedPlatforms.join(', ')}.` 
+        : '';
+
+      const response = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: 'claude-sonnet-4-20250514',
+          max_tokens: 1000,
+          system: SYSTEM_PROMPT,
+          messages: [{
+            role: 'user',
+            content: `${platformContext}\n\nВопрос: ${query}`
+          }]
+        })
+      });
+
+      clearInterval(chainInterval);
+      levels.forEach(l => {
+        document.getElementById(l).classList.remove('active');
+        document.getElementById(l).classList.add('done');
+      });
+
+      const data = await response.json();
+      const text = data.content?.map(b => b.text || '').join('') || 'Ошибка получения ответа.';
+
+      renderResponse(text);
+
+    } catch (err) {
+      clearInterval(chainInterval);
+      renderResponse(`⚠️ Ошибка подключения к API.\n\nВозможные причины:\n- Нет подключения к интернету\n- API временно недоступен\n\nПопробуй снова.`);
+    }
+
+    document.getElementById('loading').classList.remove('visible');
+    btn.disabled = false;
+  }
+
+  function renderResponse(text) {
+    const responseEl = document.getElementById('response');
+
+    // Detect status
+    let statusClass = 'status-experimental';
+    let statusText = '🔬 ЭКСПЕРИМЕНТАЛЬНО';
+    if (text.includes('✅')) { statusClass = 'status-stable'; statusText = '✅ СТАБИЛЬНО'; }
+    else if (text.includes('⚠️')) { statusClass = 'status-beta'; statusText = '⚠️ БЕТА'; }
+    else if (text.includes('💡')) { statusClass = 'status-hypothesis'; statusText = '💡 ГИПОТЕЗА'; }
+
+    // Format code blocks
+    const formatted = text.replace(/```(\w+)?\n?([\s\S]*?)```/g, (_, lang, code) => {
+      return `<div class="code-block"><div class="code-label">${lang || 'CODE'}</div><pre>${escapeHtml(code.trim())}</pre></div>`;
+    });
+
+    // Convert markdown-ish formatting
+    const htmlText = formatted
+      .replace(/\*\*(.*?)\*\*/g, '<strong style="color:#f0f6fc">$1</strong>')
+      .replace(/\n\n/g, '</p><p>')
+      .replace(/\n/g, '<br>');
+
+    responseEl.innerHTML = `
+      <div class="status-badge ${statusClass}">${statusText}</div>
+      <div class="response-block">
+        <div class="block-label">RESPONSE</div>
+        <p>${htmlText}</p>
+      </div>
+    `;
+
+    responseEl.classList.add('visible');
+    responseEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function escapeHtml(text) {
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  }
+
+  // Enter key support
+  document.addEventListener('DOMContentLoaded', () => {
+    renderFeatureGrid();
+    document.getElementById('queryInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.ctrlKey) runWhisperer();
+    });
+  });
+
+  renderFeatureGrid();
+</script>
+</body>
+</html>
