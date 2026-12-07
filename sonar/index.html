@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Сонар</title>
+<style>
+/* VOICE: прибор, ночной, точный. IDEA: экран эхолота на мостике. PICTURE: эхограмма на всю ширину.
+   COLOUR: глубокий сине-чёрный, фосфорно-бирюзовый сигнал, янтарь для пиков. TYPE: системный, цифры табличные. LAYOUT: одна колонка. */
+:root{--bg:#06121a;--panel:#0b1e29;--ink:#d9f2f0;--dim:#6f8f95;--sig:#3ff0d0;--pk:#ffb84d;--bad:#ff6b6b}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,system-ui,sans-serif;font-variant-numeric:tabular-nums;
+ padding:max(16px,env(safe-area-inset-top)) 16px 32px}
+h1{font-size:32px;line-height:1.05;margin:4px 0 4px}
+p{margin:0 0 12px;color:var(--dim);max-width:62ch}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<h1>Сонар</h1>
+<p>Телефон «чиркает» динамиком и слушает эхо. Пики — это поверхности: стены, окна, потолок. Направь низ телефона туда, что хочешь измерить.</p>
+
+<style>
+.fig{position:relative;height:min(52vh,420px);background:var(--panel);border-radius:14px;overflow:hidden}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%}
+#hint{position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);text-align:center;padding:24px}
+</style>
+<div class="fig"><canvas id="cv"></canvas><div id="hint">Нажми «Пинг» и разреши микрофон</div></div>
+
+<style>
+.ctl{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+button,select{font:inherit;font-size:17px;border-radius:12px;border:1px solid #1f3d4a;background:var(--panel);color:var(--ink);min-height:48px;padding:0 16px}
+#go{background:var(--sig);color:#032;border:0;font-weight:700;flex:1 1 140px}
+button:disabled{opacity:.5}
+label{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:15px}
+</style>
+<div class="ctl">
+ <button id="go">Пинг</button>
+ <label>Пингов <select id="np"><option>4</option><option selected>8</option><option>16</option></select></label>
+ <label>Дальность <select id="rg"><option value="3">3 м</option><option value="6" selected>6 м</option></select></label>
+</div>
+
+<style>
+#peaks{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px;padding:0;list-style:none}
+#peaks li{background:var(--panel);border:1px solid #2a4a55;border-radius:10px;padding:6px 12px;font-size:18px}
+#peaks li b{color:var(--pk)}
+#diag{font-size:13px;color:var(--dim)}
+#diag .bad{color:var(--bad)}
+</style>
+<ul id="peaks"></ul>
+<div id="diag"></div>
+<p style="margin-top:14px;font-size:13px">Серая линия — предыдущий замер: поверни телефон и сравни. Пунктир — уровень шума. Ближе ~20 см прибор не видит.</p>
+
+<script>
+// DSP-BEGIN
+const DSP = (() => {
+  const C = 343; // м/с, ~20 °C
+  function chirp(sr, f0, f1, dur, quad) {
+    const n = Math.round(sr * dur), c = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const t = i / sr, ph = 2 * Math.PI * (f0 * t + (f1 - f0) * t * t / (2 * dur));
+      const w = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1));
+      c[i] = (quad ? Math.cos(ph) : Math.sin(ph)) * w;
+    }
+    return c;
+  }
+  function corrAt(x, c, k) { let s = 0; for (let j = 0; j < c.length; j++) s += c[j] * x[k + j]; return s; }
+  // Возвращает {dist[], db[], floorDb, peaks[], directs, snrDb}
+  function analyze(rec, sr, ping, opt) {
+    const cI = ping.I, cQ = ping.Q, n = cI.length, P = opt.period;
+    const last = rec.length - n;
+    // 1. грубая корреляция по всей записи (шаг 1) — ищем прямые пики
+    const raw = new Float32Array(Math.max(0, last));
+    let g = 0, gv = 0;
+    for (let k = 0; k < last; k++) { const v = Math.abs(corrAt(rec, cI, k)); raw[k] = v; if (v > gv) { gv = v; g = k; } }
+    if (gv === 0) return null;
+    const tol = Math.round(0.003 * sr), directs = [g];
+    for (const dir of [-1, 1]) {
+      let e = g;
+      for (;;) {
+        const c0 = e + dir * P; if (c0 - tol < 0 || c0 + tol >= last) break;
+        let b = c0, bv = 0;
+        for (let k = c0 - tol; k <= c0 + tol; k++) if (raw[k] > bv) { bv = raw[k]; b = k; }
+        if (bv < 0.25 * gv) break;
+        directs.push(b); e = b;
+      }
+    }
+    directs.sort((a, b) => a - b);
+    // 2. когерентное усреднение I/Q после каждого прямого пика
+    const L = Math.round(2 * opt.range / C * sr) + 1;
+    const I = new Float64Array(L), Q = new Float64Array(L);
+    let used = 0;
+    for (const d of directs) {
+      if (d + L >= last) continue;
+      // уточнить фазу: опорой служит I/Q прямого пика
+      const i0 = corrAt(rec, cI, d), q0 = corrAt(rec, cQ, d), a0 = Math.hypot(i0, q0) || 1;
+      const cr = i0 / a0, ci = q0 / a0; // поворот, чтобы прямой сигнал был на фазе 0
+      for (let m = 0; m < L; m++) {
+        const iv = corrAt(rec, cI, d + m), qv = corrAt(rec, cQ, d + m);
+        I[m] += (iv * cr + qv * ci) / a0; Q[m] += (qv * cr - iv * ci) / a0;
+      }
+      used++;
+    }
+    if (!used) return null;
+    const env = new Float64Array(L);
+    for (let m = 0; m < L; m++) env[m] = Math.hypot(I[m], Q[m]) / used;
+    // 3. шум: участок до первого чирпа
+    const d0 = directs[0], a = Math.max(0, d0 - Math.round(0.09 * sr)), b = d0 - Math.round(0.012 * sr);
+    const nz = [];
+    for (let k = a; k < b; k += 3) nz.push(Math.hypot(corrAt(rec, cI, k), corrAt(rec, cQ, k)));
+    nz.sort((x, y) => x - y);
+    const refAmp = gv;
+    const floorAmp = nz.length ? nz[nz.length >> 1] / refAmp / Math.sqrt(used) : 1e-4;
+    const floorDb = 20 * Math.log10(Math.max(floorAmp, 1e-6));
+    const snrDb = nz.length ? 20 * Math.log10(refAmp / Math.max(nz[nz.length >> 1], 1e-12)) : NaN;
+    // 4. пики
+    const db = Array.from(env, v => 20 * Math.log10(Math.max(v, 1e-6)));
+    const dist = Array.from(env, (_, m) => m / sr * C / 2);
+    const blank = Math.round(0.0012 * sr), sep = Math.round(0.0004 * sr), cand = [];
+    for (let m = blank; m < L - 1; m++) {
+      if (db[m] >= db[m - 1] && db[m] > db[m + 1] && db[m] > floorDb + 14) cand.push(m);
+    }
+    cand.sort((x, y) => db[y] - db[x]);
+    const pk = [];
+    for (const m of cand) { if (pk.every(p => Math.abs(p - m) > sep)) pk.push(m); if (pk.length >= 6) break; }
+    pk.sort((x, y) => x - y);
+    return { dist, db, floorDb, snrDb, directs: directs.length, used,
+      peaks: pk.map(m => ({ d: dist[m], db: db[m] })) };
+  }
+  return { chirp, analyze, C };
+})();
+// DSP-END
+
+{
+  const $ = id => document.getElementById(id);
+  const cv = $('cv'), go = $('go');
+  let ctx = null, stream = null, prev = null, cur = null, ecState = '?';
+  const F0 = 3000, F1 = 16000, DUR = 0.010, PERIOD = 0.12;
+
+  async function setup() {
+    if (ctx) return;
+    try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+    const s = stream.getAudioTracks()[0].getSettings ? stream.getAudioTracks()[0].getSettings() : {};
+    ecState = 'эхоподавление ' + (s.echoCancellation === false ? 'выкл' : s.echoCancellation === true ? 'ВКЛ' : 'неизвестно') +
+      ', шумодав ' + (s.noiseSuppression === false ? 'выкл' : s.noiseSuppression === true ? 'ВКЛ' : '?');
+  }
+
+  async function ping() {
+    go.disabled = true; go.textContent = 'Слушаю…';
+    try {
+      await setup(); await ctx.resume();
+      const sr = ctx.sampleRate, N = +$('np').value, range = +$('rg').value;
+      const I = DSP.chirp(sr, F0, F1, DUR, false), Q = DSP.chirp(sr, F0, F1, DUR, true);
+      const buf = ctx.createBuffer(1, I.length, sr); buf.copyToChannel(Float32Array.from(I, v => v * 0.9), 0);
+      const src = ctx.createMediaStreamSource(stream);
+      const proc = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
+      const chunks = [];
+      proc.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+      src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+      const t0 = ctx.currentTime + 0.25;
+      for (let k = 0; k < N; k++) { const s = ctx.createBufferSource(); s.buffer = buf; s.connect(ctx.destination); s.start(t0 + k * PERIOD); }
+      await new Promise(r => setTimeout(r, (0.25 + N * PERIOD + 0.35) * 1000));
+      proc.disconnect(); src.disconnect(); mute.disconnect();
+      const len = chunks.reduce((a, c) => a + c.length, 0), rec = new Float32Array(len);
+      let o = 0; for (const c of chunks) { rec.set(c, o); o += c.length; }
+      const r = DSP.analyze(rec, sr, { I, Q }, { period: Math.round(PERIOD * sr), range });
+      if (!r) throw new Error('эхо не найдено — громкость выше?');
+      prev = cur; cur = r; cur.sr = sr; draw(); report();
+    } catch (e) {
+      $('diag').innerHTML = '';
+      const s = document.createElement('span'); s.className = 'bad'; s.textContent = 'Ошибка: ' + (e.message || e);
+      $('diag').append(s);
+    }
+    go.disabled = false; go.textContent = 'Пинг';
+  }
+
+  function report() {
+    const ul = $('peaks'); ul.innerHTML = '';
+    if (!cur.peaks.length) { const li = document.createElement('li'); li.textContent = 'Отражений выше шума нет'; ul.append(li); }
+    for (const p of cur.peaks) {
+      const li = document.createElement('li'), b = document.createElement('b');
+      b.textContent = p.d.toFixed(2) + ' м'; li.append(b, ' · ' + p.db.toFixed(0) + ' дБ'); ul.append(li);
+    }
+    const d = $('diag'); d.textContent = '';
+    const parts = [cur.sr + ' Гц', 'пингов поймано ' + cur.used + ' из ' + $('np').value,
+      'прямой сигнал над шумом ' + (isFinite(cur.snrDb) ? cur.snrDb.toFixed(0) + ' дБ' : '?'), ecState];
+    d.textContent = parts.join(' · ');
+    if (cur.snrDb < 20) { const s = document.createElement('div'); s.className = 'bad'; s.textContent = 'Слабый прямой сигнал: прибавь громкость, кнопка беззвучного режима не влияет, но громкость медиа — да.'; d.append(s); }
+  }
+
+  function draw() {
+    const W = cv.clientWidth, H = cv.clientHeight, dpr = devicePixelRatio || 1;
+    cv.width = W * dpr; cv.height = H * dpr;
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    if (!cur) return; $('hint').style.display = 'none';
+    const R = +$('rg').value, top = -0, bot = -60, pl = 8, pr = 8, pt = 12, pb = 26;
+    const X = d => pl + d / R * (W - pl - pr), Y = v => pt + (top - Math.max(bot, Math.min(top, v))) / (top - bot) * (H - pt - pb);
+    g.font = '12px -apple-system,system-ui,sans-serif'; g.fillStyle = '#6f8f95'; g.strokeStyle = '#173340'; g.lineWidth = 1;
+    for (let m = 0; m <= R; m += R > 3 ? 1 : 0.5) { g.beginPath(); g.moveTo(X(m), pt); g.lineTo(X(m), H - pb); g.stroke(); g.fillText(m + ' м', Math.min(X(m) + 3, W - 30), H - 8); }
+    const line = (r, col, w) => { g.strokeStyle = col; g.lineWidth = w; g.beginPath();
+      r.dist.forEach((d, i) => { if (d > R) return; i ? g.lineTo(X(d), Y(r.db[i])) : g.moveTo(X(d), Y(r.db[i])); }); g.stroke(); };
+    if (prev) line(prev, 'rgba(160,180,185,.45)', 1);
+    g.setLineDash([4, 4]); g.strokeStyle = '#6f8f95'; g.beginPath(); g.moveTo(pl, Y(cur.floorDb)); g.lineTo(W - pr, Y(cur.floorDb)); g.stroke(); g.setLineDash([]);
+    line(cur, '#3ff0d0', 1.6);
+    g.fillStyle = '#ffb84d';
+    for (const p of cur.peaks) { if (p.d > R) continue; g.beginPath(); g.arc(X(p.d), Y(p.db), 4, 0, 7); g.fill();
+      const t = p.d.toFixed(2); g.fillText(t, Math.min(X(p.d) - 12, W - 34), Math.max(Y(p.db) - 8, 12)); }
+  }
+
+  go.addEventListener('click', ping);
+  $('rg').addEventListener('change', draw);
+  new ResizeObserver(draw).observe(cv);
+}
+</script>
+</body>
+</html>
