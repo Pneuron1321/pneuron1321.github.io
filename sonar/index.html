@@ -26,7 +26,8 @@ p{margin:0 0 12px;color:var(--dim);max-width:62ch}
 #hint{position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);text-align:center;padding:24px}
 </style>
 <div class="fig" id="figA"><canvas id="cv"></canvas><div id="hint">Нажми «Пинг» и разреши микрофон</div></div>
-<style>#figR{height:min(92vw,520px);max-width:520px;margin:0 auto}#figR[hidden]{display:none}</style>
+<style>#figR{height:min(92vw,520px);max-width:520px;margin:0 auto}#figR[hidden],#figW[hidden]{display:none}</style>
+<div class="fig" id="figW" hidden><canvas id="wv"></canvas><div id="whint" style="position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);text-align:center;padding:24px">Нажми «Старт» и просто сиди. Каждые полсекунды справа появится столбик: сверху телефон, ниже — расстояние, яркость — отражения от того, что вокруг.</div></div>
 <div class="fig" id="figR" hidden><canvas id="rv"></canvas><div id="rhint" style="position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);text-align:center;padding:24px">Нажми «Старт», разреши микрофон и датчики движения. Потом медленно повернись на месте вокруг себя (≈ 30 с на круг), держа телефон низом вперёд.</div></div>
 
 <style>
@@ -38,7 +39,7 @@ label{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:15px}
 </style>
 <div class="ctl">
  <button id="go">Пинг</button>
- <label>Режим <select id="md"><option value="a">Чирп</option><option value="p">Тишина</option><option value="r">Радар</option></select></label>
+ <label>Режим <select id="md"><option value="a">Чирп</option><option value="p">Тишина</option><option value="r">Радар</option><option value="w">Водопад</option></select></label>
  <label id="npL">Пингов <select id="np"><option>4</option><option selected>8</option><option>16</option></select></label>
  <label>Дальность <select id="rg"><option value="3">3 м</option><option value="6" selected>6 м</option></select></label>
  <label id="tsL" hidden>Слушать <select id="ts"><option value="5">5 с</option><option value="10" selected>10 с</option><option value="20">20 с</option></select></label>
@@ -53,6 +54,7 @@ label{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:15px}
 </style>
 <ul id="peaks"></ul>
 <div id="diag"></div>
+<p id="wwarn" hidden style="margin-top:14px;font-size:13px;color:var(--dim)">Телефон молчит и слушает шум салона. Горизонтальная яркая полоса — поверхность, которая стоит на месте (окно, спинка кресла). Полоса появилась или сдвинулась — что-то изменилось рядом. Шкала слева — метры от микрофона.</p>
 <p id="rwarn" hidden style="margin-top:14px;font-size:13px;color:var(--dim)">Центр — ты, верх — куда смотрит низ телефона. Яркость — сила эха. Динамик и микрофон айфона слышат почти во все стороны, поэтому стена видна размытой дугой, а самая яркая её часть — там, куда ты смотрел. <button id="clr" style="min-height:36px;font-size:14px">Очистить карту</button></p>
 <p id="pwarn" hidden style="margin-top:14px;font-size:13px;color:var(--pk)">В режиме «Тишина» нужен широкий шум (мотор, шорох, шипение, гул салона). Чистый голос рядом может дать ложный пик на 0,7–1,7 м: это тон голоса, а не стена. Проверь пик в режиме «Чирп».</p>
 <p style="margin-top:14px;font-size:13px">Серая линия — предыдущий замер: поверни телефон и сравни. Пунктир — уровень шума. Ближе ~20 см прибор не видит.</p>
@@ -209,10 +211,11 @@ const DSP = (() => {
   async function setup() {
     if (stream) return;
     stream = await navigator.mediaDevices.getUserMedia({ audio: {
-      echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+      echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: 2 } } });
     const s = stream.getAudioTracks()[0].getSettings ? stream.getAudioTracks()[0].getSettings() : {};
     ecState = 'эхоподавление ' + (s.echoCancellation === false ? 'выкл' : s.echoCancellation === true ? 'ВКЛ' : 'неизвестно') +
-      ', шумодав ' + (s.noiseSuppression === false ? 'выкл' : s.noiseSuppression === true ? 'ВКЛ' : '?');
+      ', шумодав ' + (s.noiseSuppression === false ? 'выкл' : s.noiseSuppression === true ? 'ВКЛ' : '?') +
+      ', каналов ' + (s.channelCount || '?');
   }
 
   function recorder() {
@@ -245,6 +248,59 @@ const DSP = (() => {
     const r = DSP.analyze(stop(), sr, { I, Q }, { period: Math.round(PERIOD * sr), range, expect: N });
     if (r) r.sr = sr;
     return r;
+  }
+
+  // ---- Водопад ----
+  const wv = $('wv'), COLW = 4, STEP = 500, WIN = 3;
+  let wRun = false, wCols = [];
+  async function waterfall() {
+    const sr = ctx.sampleRate, ring = new Float32Array(Math.round(WIN * sr));
+    let filled = 0;
+    const src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain();
+    mute.gain.value = 0;
+    proc.onaudioprocess = e => { const x = e.inputBuffer.getChannelData(0), n = x.length;
+      ring.copyWithin(0, n); ring.set(x, ring.length - n); filled += n; };
+    src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+    $('whint').style.display = 'none';
+    try {
+      while (wRun) {
+        await new Promise(r => setTimeout(r, STEP));
+        if (filled < ring.length / 2) { $('diag').textContent = 'набираю звук…'; continue; }
+        const r = DSP.passive(ring, sr, { range: +$('rg').value });
+        if (!r) continue;
+        // фон приглушён, настоящие пики яркие, призраки (разности пиков) вырезаны
+        const ghosts = [];
+        for (const i of r.peaks) for (const j of r.peaks) if (j.d > i.d) ghosts.push(j.d - i.d);
+        const col = r.db.map((v, i) => {
+          const d = r.dist[i]; if (d < 0.2 || ghosts.some(x => Math.abs(x - d) < 0.025)) return 0;
+          const base = Math.max(0, Math.min(1, (v - r.floorDb - 12) / 30)) * 0.45;
+          return r.peaks.some(p => Math.abs(p.d - d) < 0.012) ? Math.max(0.7, base) : base;
+        });
+        wCols.push({ col, dist: r.dist }); if (wCols.length > 400) wCols.shift();
+        drawWater();
+        $('diag').textContent = 'окно ' + WIN + ' с · столбик каждые ' + STEP / 1000 + ' с · ' + ecState;
+      }
+    } finally { proc.disconnect(); src.disconnect(); mute.disconnect(); }
+  }
+  function drawWater() {
+    const W = wv.clientWidth, H = wv.clientHeight, dpr = devicePixelRatio || 1;
+    if (!W) return;
+    wv.width = W * dpr; wv.height = H * dpr;
+    const g = wv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    const R = +$('rg').value, top = 8, left = 34, h = H - top - 8, n = Math.floor((W - left) / COLW);
+    const cols = wCols.slice(-n);
+    cols.forEach((c, j) => {
+      const x = W - (cols.length - j) * COLW;
+      for (let i = 0; i < c.col.length; i++) {
+        const v = c.col[i]; if (v < 0.04 || c.dist[i] > R) continue;
+        const y0 = top + c.dist[i] / R * h, y1 = top + (c.dist[i + 1] || c.dist[i]) / R * h;
+        g.fillStyle = v > 0.6 ? `rgba(255,184,77,${Math.min(1, v + .2)})` : `rgba(63,240,208,${v * 1.3})`;
+        g.fillRect(x, y0, COLW, Math.max(1, y1 - y0));
+      }
+    });
+    g.fillStyle = '#6f8f95'; g.font = '12px -apple-system,system-ui,sans-serif'; g.strokeStyle = '#173340';
+    for (let m = 0; m <= R; m += R > 3 ? 1 : 0.5) { const y = top + m / R * h;
+      g.beginPath(); g.moveTo(left, y); g.lineTo(W, y); g.stroke(); g.fillText(m + ' м', 4, y + 4); }
   }
 
   // ---- Радар ----
@@ -312,6 +368,12 @@ const DSP = (() => {
 
   async function ping() {
     audioNow();
+    if ($('md').value === 'w') {
+      if (wRun) { wRun = false; return; }
+      try { await setup(); await ctx.resume(); wRun = true; go.textContent = 'Стоп'; await waterfall(); }
+      catch (e) { $('diag').textContent = 'Ошибка: ' + (e.message || e); }
+      wRun = false; mode(); return;
+    }
     if ($('md').value === 'r') {
       if (running) { running = false; return; }
       try {
@@ -372,11 +434,14 @@ const DSP = (() => {
   }
 
   const mode = () => { const m = $('md').value, p = m === 'p', r = m === 'r';
-    $('npL').hidden = m !== 'a'; $('tsL').hidden = !p; $('pwarn').hidden = !p; $('rwarn').hidden = !r;
-    $('figA').hidden = r; $('figR').hidden = !r; $('peaks').hidden = r;
-    go.textContent = p ? 'Слушать' : r ? (running ? 'Стоп' : 'Старт') : 'Пинг'; if (r) drawRadar(); };
+    const w = m === 'w';
+    $('npL').hidden = m !== 'a'; $('tsL').hidden = !p; $('pwarn').hidden = !p; $('rwarn').hidden = !r; $('wwarn').hidden = !w;
+    $('figA').hidden = r || w; $('figR').hidden = !r; $('figW').hidden = !w; $('peaks').hidden = r || w;
+    go.textContent = p ? 'Слушать' : r ? (running ? 'Стоп' : 'Старт') : w ? (wRun ? 'Стоп' : 'Старт') : 'Пинг';
+    if (r) drawRadar(); if (w) drawWater(); };
+  new ResizeObserver(drawWater).observe(wv);
   $('clr').addEventListener('click', () => { grid = new Float32Array(HB * RB); drawRadar(); });
-  $('rg').addEventListener('change', () => { grid = new Float32Array(HB * RB); drawRadar(); });
+  $('rg').addEventListener('change', () => { wCols = []; drawWater(); grid = new Float32Array(HB * RB); drawRadar(); });
   new ResizeObserver(drawRadar).observe(rv);
   $('md').addEventListener('change', mode);
   go.addEventListener('click', ping);
