@@ -18,7 +18,7 @@ p{margin:0 0 12px;color:var(--dim);max-width:62ch}
 </head>
 <body>
 <h1>Сонар</h1>
-<p>Телефон «чиркает» динамиком и слушает эхо. Пики — это поверхности: стены, окна, потолок. Направь низ телефона туда, что хочешь измерить.</p>
+<p>Два режима. <b>Чирп</b>: телефон «чиркает» и слушает эхо — точно и быстро. <b>Тишина</b>: телефон молчит и слушает звук вокруг (мотор, радио, голоса), ловя в нём запоздавшие копии от стен. Пики — это поверхности. Направь низ телефона туда, что хочешь измерить.</p>
 
 <style>
 .fig{position:relative;height:min(52vh,420px);background:var(--panel);border-radius:14px;overflow:hidden}
@@ -36,8 +36,10 @@ label{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:15px}
 </style>
 <div class="ctl">
  <button id="go">Пинг</button>
- <label>Пингов <select id="np"><option>4</option><option selected>8</option><option>16</option></select></label>
+ <label>Режим <select id="md"><option value="a">Чирп</option><option value="p">Тишина</option></select></label>
+ <label id="npL">Пингов <select id="np"><option>4</option><option selected>8</option><option>16</option></select></label>
  <label>Дальность <select id="rg"><option value="3">3 м</option><option value="6" selected>6 м</option></select></label>
+ <label id="tsL" hidden>Слушать <select id="ts"><option value="5">5 с</option><option value="10" selected>10 с</option><option value="20">20 с</option></select></label>
 </div>
 
 <style>
@@ -49,6 +51,7 @@ label{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:15px}
 </style>
 <ul id="peaks"></ul>
 <div id="diag"></div>
+<p id="pwarn" hidden style="margin-top:14px;font-size:13px;color:var(--pk)">В режиме «Тишина» нужен широкий шум (мотор, шорох, шипение, гул салона). Чистый голос рядом может дать ложный пик на 0,7–1,7 м: это тон голоса, а не стена. Проверь пик в режиме «Чирп».</p>
 <p style="margin-top:14px;font-size:13px">Серая линия — предыдущий замер: поверни телефон и сравни. Пунктир — уровень шума. Ближе ~20 см прибор не видит.</p>
 
 <script>
@@ -127,7 +130,65 @@ const DSP = (() => {
     return { dist, db, floorDb, snrDb, directs: directs.length, used,
       peaks: pk.map(m => ({ d: dist[m], db: db[m] })) };
   }
-  return { chirp, analyze, C };
+  // ---- Пассивный режим: выбеленная автокорреляция фонового звука ----
+  function fft(re, im) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b;
+      if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; } }
+    for (let len = 2; len <= n; len <<= 1) {
+      const a = -2 * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a);
+      for (let i = 0; i < n; i += len) { let cr = 1, ci = 0;
+        for (let k = 0; k < len / 2; k++) {
+          const p = i + k, q = p + len / 2, tr = re[q] * cr - im[q] * ci, ti = re[q] * ci + im[q] * cr;
+          re[q] = re[p] - tr; im[q] = im[p] - ti; re[p] += tr; im[p] += ti;
+          const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t; } } }
+  }
+  function passive(rec, sr, opt) {
+    const F = 4096, N = 8192, hop = 2048, lo = Math.floor(2000 / sr * N), hi = Math.floor(16000 / sr * N);
+    const half = Math.round(500 / sr * N); // окно сглаживания огибающей ±500 Гц
+    const L = Math.min(N / 2 - 1, Math.round(2 * opt.range / C * sr) + 1);
+    const acc = new Float64Array(L), win = new Float32Array(F);
+    for (let i = 0; i < F; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (F - 1));
+    const re = new Float64Array(N), im = new Float64Array(N), pw = new Float64Array(N / 2), cs = new Float64Array(N / 2 + 1);
+    let frames = 0;
+    for (let s = 0; s + F <= rec.length; s += hop) {
+      re.fill(0); im.fill(0);
+      for (let i = 0; i < F; i++) re[i] = rec[s + i] * win[i];
+      fft(re, im);
+      for (let k = 0; k < N / 2; k++) pw[k] = re[k] * re[k] + im[k] * im[k];
+      cs[0] = 0; for (let k = 0; k < N / 2; k++) cs[k + 1] = cs[k] + pw[k];
+      re.fill(0); im.fill(0);
+      for (let k = lo; k < hi; k++) {
+        const a = Math.max(lo, k - half), b = Math.min(hi, k + half + 1), env = (cs[b] - cs[a]) / (b - a);
+        const v = env > 0 ? pw[k] / env - 1 : 0;   // рябь спектра вокруг огибающей
+        const tap = 0.5 - 0.5 * Math.cos(2 * Math.PI * (k - lo) / (hi - lo)); // мягкие края полосы
+        re[k] = v * tap; re[N - k] = v * tap;
+      }
+      fft(re, im); // вещественный симметричный спектр -> автокорреляция
+      for (let m = 0; m < L; m++) acc[m] += re[m];
+      frames++;
+    }
+    if (!frames) return null;
+    const r0 = Math.abs(acc[0]) || 1;
+    const blank = Math.round(0.0012 * sr), sep = Math.round(0.0004 * sr);
+    const mag = Array.from(acc, v => Math.abs(v) / r0);
+    const tail = mag.slice(blank).sort((x, y) => x - y), med = tail[tail.length >> 1] || 1e-9;
+    const db = mag.map(v => 20 * Math.log10(Math.max(v, 1e-6)));
+    const dist = mag.map((_, m) => m / sr * C / 2);
+    const floorDb = 20 * Math.log10(med);
+    const cand = [];
+    for (let m = blank; m < L - 1; m++) if (db[m] >= db[m - 1] && db[m] > db[m + 1] && mag[m] > 6 * med) cand.push(m);
+    cand.sort((x, y) => db[y] - db[x]);
+    const pk = [];
+    // призраки: задержка, равная разности двух более сильных отражений (эхо коррелирует с эхом)
+    const ghost = m => pk.some(i => pk.some(j => j > i && Math.abs((j - i) - m) <= 4));
+    for (const m of cand) { if (pk.every(p => Math.abs(p - m) > sep) && !ghost(m)) pk.push(m); if (pk.length >= 6) break; }
+    const top = pk.length ? db[pk[0]] : 0;           // слабее сильнейшего на 18 дБ — не показываем
+    const keep = pk.filter(m => db[m] > top - 18).sort((x, y) => x - y);
+    pk.length = 0; pk.push(...keep);
+    return { dist, db, floorDb, frames, peaks: pk.map(m => ({ d: dist[m], db: db[m] })) };
+  }
+  return { chirp, analyze, passive, C };
 })();
 // DSP-END
 
@@ -148,33 +209,48 @@ const DSP = (() => {
       ', шумодав ' + (s.noiseSuppression === false ? 'выкл' : s.noiseSuppression === true ? 'ВКЛ' : '?');
   }
 
+  function recorder() {
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
+    const chunks = [];
+    proc.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+    return () => { proc.disconnect(); src.disconnect(); mute.disconnect();
+      const len = chunks.reduce((a, c) => a + c.length, 0), rec = new Float32Array(len);
+      let o = 0; for (const c of chunks) { rec.set(c, o); o += c.length; } return rec; };
+  }
+
+  async function listen() {
+    const sr = ctx.sampleRate, T = +$('ts').value, range = +$('rg').value, stop = recorder();
+    for (let t = T; t > 0; t--) { go.textContent = 'Слушаю… ' + t; await new Promise(r => setTimeout(r, 1000)); }
+    go.textContent = 'Считаю…'; await new Promise(r => setTimeout(r, 30));
+    const r = DSP.passive(stop(), sr, { range });
+    if (!r) throw new Error('запись слишком короткая');
+    r.sr = sr; r.mode = 'p'; prev = cur; cur = r; draw(); report();
+  }
+
   async function ping() {
     go.disabled = true; go.textContent = 'Слушаю…';
     try {
       await setup(); await ctx.resume();
+      if ($('md').value === 'p') { await listen(); go.disabled = false; mode(); return; }
       const sr = ctx.sampleRate, N = +$('np').value, range = +$('rg').value;
       const I = DSP.chirp(sr, F0, F1, DUR, false), Q = DSP.chirp(sr, F0, F1, DUR, true);
       const buf = ctx.createBuffer(1, I.length, sr); buf.copyToChannel(Float32Array.from(I, v => v * 0.9), 0);
-      const src = ctx.createMediaStreamSource(stream);
-      const proc = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
-      const chunks = [];
-      proc.onaudioprocess = e => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-      src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+      const stop = recorder();
       const t0 = ctx.currentTime + 0.25;
       for (let k = 0; k < N; k++) { const s = ctx.createBufferSource(); s.buffer = buf; s.connect(ctx.destination); s.start(t0 + k * PERIOD); }
       await new Promise(r => setTimeout(r, (0.25 + N * PERIOD + 0.35) * 1000));
-      proc.disconnect(); src.disconnect(); mute.disconnect();
-      const len = chunks.reduce((a, c) => a + c.length, 0), rec = new Float32Array(len);
-      let o = 0; for (const c of chunks) { rec.set(c, o); o += c.length; }
+      const rec = stop();
       const r = DSP.analyze(rec, sr, { I, Q }, { period: Math.round(PERIOD * sr), range });
       if (!r) throw new Error('эхо не найдено — громкость выше?');
-      prev = cur; cur = r; cur.sr = sr; draw(); report();
+      r.mode = 'a'; prev = cur; cur = r; cur.sr = sr; draw(); report();
     } catch (e) {
       $('diag').innerHTML = '';
       const s = document.createElement('span'); s.className = 'bad'; s.textContent = 'Ошибка: ' + (e.message || e);
       $('diag').append(s);
     }
-    go.disabled = false; go.textContent = 'Пинг';
+    go.disabled = false; mode();
   }
 
   function report() {
@@ -185,6 +261,7 @@ const DSP = (() => {
       b.textContent = p.d.toFixed(2) + ' м'; li.append(b, ' · ' + p.db.toFixed(0) + ' дБ'); ul.append(li);
     }
     const d = $('diag'); d.textContent = '';
+    if (cur.mode === 'p') { d.textContent = [cur.sr + ' Гц', 'кадров усреднено ' + cur.frames, ecState].join(' · '); return; }
     const parts = [cur.sr + ' Гц', 'пингов поймано ' + cur.used + ' из ' + $('np').value,
       'прямой сигнал над шумом ' + (isFinite(cur.snrDb) ? cur.snrDb.toFixed(0) + ' дБ' : '?'), ecState];
     d.textContent = parts.join(' · ');
@@ -196,13 +273,14 @@ const DSP = (() => {
     cv.width = W * dpr; cv.height = H * dpr;
     const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
     if (!cur) return; $('hint').style.display = 'none';
-    const R = +$('rg').value, top = -0, bot = -60, pl = 8, pr = 8, pt = 12, pb = 26;
+    const R = +$('rg').value, mx = Math.max(...cur.db.slice(Math.round(0.0012 * cur.sr))),
+      top = cur.mode === 'p' ? Math.ceil(mx / 10) * 10 + 5 : 0, bot = top - 60, pl = 8, pr = 8, pt = 12, pb = 26;
     const X = d => pl + d / R * (W - pl - pr), Y = v => pt + (top - Math.max(bot, Math.min(top, v))) / (top - bot) * (H - pt - pb);
     g.font = '12px -apple-system,system-ui,sans-serif'; g.fillStyle = '#6f8f95'; g.strokeStyle = '#173340'; g.lineWidth = 1;
     for (let m = 0; m <= R; m += R > 3 ? 1 : 0.5) { g.beginPath(); g.moveTo(X(m), pt); g.lineTo(X(m), H - pb); g.stroke(); g.fillText(m + ' м', Math.min(X(m) + 3, W - 30), H - 8); }
     const line = (r, col, w) => { g.strokeStyle = col; g.lineWidth = w; g.beginPath();
       r.dist.forEach((d, i) => { if (d > R) return; i ? g.lineTo(X(d), Y(r.db[i])) : g.moveTo(X(d), Y(r.db[i])); }); g.stroke(); };
-    if (prev) line(prev, 'rgba(160,180,185,.45)', 1);
+    if (prev && prev.mode === cur.mode) line(prev, 'rgba(160,180,185,.45)', 1);
     g.setLineDash([4, 4]); g.strokeStyle = '#6f8f95'; g.beginPath(); g.moveTo(pl, Y(cur.floorDb)); g.lineTo(W - pr, Y(cur.floorDb)); g.stroke(); g.setLineDash([]);
     line(cur, '#3ff0d0', 1.6);
     g.fillStyle = '#ffb84d';
@@ -210,6 +288,8 @@ const DSP = (() => {
       const t = p.d.toFixed(2); g.fillText(t, Math.min(X(p.d) - 12, W - 34), Math.max(Y(p.db) - 8, 12)); }
   }
 
+  const mode = () => { const p = $('md').value === 'p'; $('npL').hidden = p; $('tsL').hidden = !p; $('pwarn').hidden = !p; go.textContent = p ? 'Слушать' : 'Пинг'; };
+  $('md').addEventListener('change', mode);
   go.addEventListener('click', ping);
   $('rg').addEventListener('change', draw);
   new ResizeObserver(draw).observe(cv);
