@@ -25,7 +25,9 @@ p{margin:0 0 12px;color:var(--dim);max-width:62ch}
 .fig canvas{position:absolute;inset:0;width:100%;height:100%}
 #hint{position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);text-align:center;padding:24px}
 </style>
-<div class="fig"><canvas id="cv"></canvas><div id="hint">Нажми «Пинг» и разреши микрофон</div></div>
+<div class="fig" id="figA"><canvas id="cv"></canvas><div id="hint">Нажми «Пинг» и разреши микрофон</div></div>
+<style>#figR{height:min(92vw,520px);max-width:520px;margin:0 auto}#figR[hidden]{display:none}</style>
+<div class="fig" id="figR" hidden><canvas id="rv"></canvas><div id="rhint" style="position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);text-align:center;padding:24px">Нажми «Старт», разреши микрофон и датчики движения. Потом медленно повернись на месте вокруг себя (≈ 30 с на круг), держа телефон низом вперёд.</div></div>
 
 <style>
 .ctl{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
@@ -36,7 +38,7 @@ label{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:15px}
 </style>
 <div class="ctl">
  <button id="go">Пинг</button>
- <label>Режим <select id="md"><option value="a">Чирп</option><option value="p">Тишина</option></select></label>
+ <label>Режим <select id="md"><option value="a">Чирп</option><option value="p">Тишина</option><option value="r">Радар</option></select></label>
  <label id="npL">Пингов <select id="np"><option>4</option><option selected>8</option><option>16</option></select></label>
  <label>Дальность <select id="rg"><option value="3">3 м</option><option value="6" selected>6 м</option></select></label>
  <label id="tsL" hidden>Слушать <select id="ts"><option value="5">5 с</option><option value="10" selected>10 с</option><option value="20">20 с</option></select></label>
@@ -51,6 +53,7 @@ label{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:15px}
 </style>
 <ul id="peaks"></ul>
 <div id="diag"></div>
+<p id="rwarn" hidden style="margin-top:14px;font-size:13px;color:var(--dim)">Центр — ты, верх — куда смотрит низ телефона. Яркость — сила эха. Динамик и микрофон айфона слышат почти во все стороны, поэтому стена видна размытой дугой, а самая яркая её часть — там, куда ты смотрел. <button id="clr" style="min-height:36px;font-size:14px">Очистить карту</button></p>
 <p id="pwarn" hidden style="margin-top:14px;font-size:13px;color:var(--pk)">В режиме «Тишина» нужен широкий шум (мотор, шорох, шипение, гул салона). Чистый голос рядом может дать ложный пик на 0,7–1,7 м: это тон голоса, а не стена. Проверь пик в режиме «Чирп».</p>
 <p style="margin-top:14px;font-size:13px">Серая линия — предыдущий замер: поверни телефон и сравни. Пунктир — уровень шума. Ближе ~20 см прибор не видит.</p>
 
@@ -104,7 +107,7 @@ const DSP = (() => {
       }
       used++;
     }
-    if (!used) return null;
+    if (used < Math.max(2, Math.ceil(directs.length / 2)) || used < Math.max(2, Math.floor((opt.expect || 0) / 2))) return null;
     const env = new Float64Array(L);
     for (let m = 0; m < L; m++) env[m] = Math.hypot(I[m], Q[m]) / used;
     // 3. шум: участок до первого чирпа
@@ -198,10 +201,13 @@ const DSP = (() => {
   let ctx = null, stream = null, prev = null, cur = null, ecState = '?';
   const F0 = 3000, F1 = 16000, DUR = 0.010, PERIOD = 0.12;
 
-  async function setup() {
-    if (ctx) return;
+  function audioNow() { // строго синхронно в обработчике нажатия: иначе iOS оставит звук выключенным
     try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch (e) {}
-    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+    ctx.resume();
+  }
+  async function setup() {
+    if (stream) return;
     stream = await navigator.mediaDevices.getUserMedia({ audio: {
       echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
     const s = stream.getAudioTracks()[0].getSettings ? stream.getAudioTracks()[0].getSettings() : {};
@@ -229,22 +235,99 @@ const DSP = (() => {
     r.sr = sr; r.mode = 'p'; prev = cur; cur = r; draw(); report();
   }
 
+  async function burst(N, lead, tail) {
+    const sr = ctx.sampleRate, range = +$('rg').value;
+    const I = DSP.chirp(sr, F0, F1, DUR, false), Q = DSP.chirp(sr, F0, F1, DUR, true);
+    const buf = ctx.createBuffer(1, I.length, sr); buf.copyToChannel(Float32Array.from(I, v => v * 0.9), 0);
+    const stop = recorder(), t0 = ctx.currentTime + lead;
+    for (let k = 0; k < N; k++) { const s = ctx.createBufferSource(); s.buffer = buf; s.connect(ctx.destination); s.start(t0 + k * PERIOD); }
+    await new Promise(r => setTimeout(r, (lead + N * PERIOD + tail) * 1000));
+    const r = DSP.analyze(stop(), sr, { I, Q }, { period: Math.round(PERIOD * sr), range, expect: N });
+    if (r) r.sr = sr;
+    return r;
+  }
+
+  // ---- Радар ----
+  const HB = 72, RB = 150;                 // 5° по курсу, 150 колец по дальности
+  let grid = new Float32Array(HB * RB), heading = null, running = false;
+  const rv = $('rv');
+  function onOri(e) {
+    const h = typeof e.webkitCompassHeading === 'number' ? e.webkitCompassHeading : (e.alpha != null ? 360 - e.alpha : null);
+    if (h != null) { heading = (h + 360) % 360; if (!raf) raf = requestAnimationFrame(() => { raf = 0; drawRadar(); }); }
+  }
+  let raf = 0, oriOn = false;
+  async function orientation() {
+    if (oriOn) return;
+    if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      const st = await DeviceOrientationEvent.requestPermission();
+      if (st !== 'granted') throw new Error('нет доступа к датчикам движения');
+    }
+    addEventListener('deviceorientation', onOri); oriOn = true;
+  }
+  function addToGrid(r, h0, dh) {           // закрашиваем весь сектор, пройденный за замер
+    const n = Math.max(1, Math.ceil(Math.abs(dh) / 5)), bins = new Set();
+    for (let j = 0; j <= n; j++) bins.add(Math.round(((h0 + dh * j / n) + 360) % 360 / 5) % HB);
+    for (const b of bins) addBin(r, b);
+  }
+  function addBin(r, b) {
+    const R = +$('rg').value;
+    for (let i = 0; i < r.dist.length; i++) {
+      const d = r.dist[i]; if (d < 0.2 || d >= R) continue;
+      const k = Math.floor(d / R * RB), v = Math.max(0, Math.min(40, r.db[i] - r.floorDb - 10)) / 36;
+      if (v > grid[b * RB + k]) grid[b * RB + k] = v;
+    }
+  }
+  async function radarLoop() {
+    while (running) {
+      const h0 = heading;
+      const r = await burst(3, 0.15, 0.15);
+      const h1 = heading;
+      if (r && h0 != null && h1 != null) {
+        let dh = ((h1 - h0 + 540) % 360) - 180;
+        if (Math.abs(dh) < 25) addToGrid(r, h0, dh); // крутился слишком быстро — замер пропускаем
+        $('diag').textContent = 'курс ' + Math.round(h1) + '° · прямой сигнал над шумом ' + (isFinite(r.snrDb) ? r.snrDb.toFixed(0) : '?') + ' дБ · ' + ecState;
+      } else if (heading == null) $('diag').textContent = 'жду компас… если долго — датчики движения не дают данных';
+      drawRadar();
+    }
+  }
+  function drawRadar() {
+    const W = rv.clientWidth, H = rv.clientHeight, dpr = devicePixelRatio || 1;
+    if (!W) return;
+    rv.width = W * dpr; rv.height = H * dpr;
+    const g = rv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    const cx = W / 2, cy = H / 2, Rp = Math.min(W, H) / 2 - 14, R = +$('rg').value, up = heading || 0;
+    for (let b = 0; b < HB; b++) for (let k = 0; k < RB; k++) {
+      const v = grid[b * RB + k]; if (v < 0.05) continue;
+      const a = (b * 5 - up - 90) * Math.PI / 180, a0 = a - 2.5 * Math.PI / 180, a1 = a + 2.5 * Math.PI / 180;
+      const r0 = k / RB * Rp, r1 = (k + 1) / RB * Rp;
+      g.fillStyle = v > 0.55 ? `rgba(255,184,77,${Math.min(1, v + 0.2)})` : `rgba(63,240,208,${v * 1.4})`;
+      g.beginPath(); g.arc(cx, cy, r1, a0, a1); g.arc(cx, cy, r0, a1, a0, true); g.fill();
+    }
+    g.strokeStyle = '#1d3a47'; g.fillStyle = '#6f8f95'; g.font = '12px -apple-system,system-ui,sans-serif'; g.lineWidth = 1;
+    for (let m = 1; m <= R; m++) { g.beginPath(); g.arc(cx, cy, m / R * Rp, 0, 7); g.stroke(); g.fillText(m + ' м', cx + 4, cy - m / R * Rp + 13); }
+    g.strokeStyle = '#3ff0d0'; g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx, cy - Rp); g.stroke();
+    const n = (-up - 90) * Math.PI / 180; g.fillStyle = '#ff6b6b'; g.fillText('С', cx + Math.cos(n) * (Rp + 2) - 4, cy + Math.sin(n) * (Rp + 2) + 4);
+    g.fillStyle = '#d9f2f0'; g.beginPath(); g.arc(cx, cy, 4, 0, 7); g.fill();
+  }
+
   async function ping() {
+    audioNow();
+    if ($('md').value === 'r') {
+      if (running) { running = false; return; }
+      try {
+        await orientation(); await setup(); await ctx.resume();
+        running = true; $('rhint').style.display = 'none'; go.textContent = 'Стоп';
+        await radarLoop();
+      } catch (e) { $('diag').textContent = 'Ошибка: ' + (e.message || e); }
+      running = false; mode(); return;
+    }
     go.disabled = true; go.textContent = 'Слушаю…';
     try {
       await setup(); await ctx.resume();
       if ($('md').value === 'p') { await listen(); go.disabled = false; mode(); return; }
-      const sr = ctx.sampleRate, N = +$('np').value, range = +$('rg').value;
-      const I = DSP.chirp(sr, F0, F1, DUR, false), Q = DSP.chirp(sr, F0, F1, DUR, true);
-      const buf = ctx.createBuffer(1, I.length, sr); buf.copyToChannel(Float32Array.from(I, v => v * 0.9), 0);
-      const stop = recorder();
-      const t0 = ctx.currentTime + 0.25;
-      for (let k = 0; k < N; k++) { const s = ctx.createBufferSource(); s.buffer = buf; s.connect(ctx.destination); s.start(t0 + k * PERIOD); }
-      await new Promise(r => setTimeout(r, (0.25 + N * PERIOD + 0.35) * 1000));
-      const rec = stop();
-      const r = DSP.analyze(rec, sr, { I, Q }, { period: Math.round(PERIOD * sr), range });
-      if (!r) throw new Error('эхо не найдено — громкость выше?');
-      r.mode = 'a'; prev = cur; cur = r; cur.sr = sr; draw(); report();
+      const r = await burst(+$('np').value, 0.25, 0.35);
+      if (!r) throw new Error('прямой сигнал не найден: прибавь громкость медиа, отключи наушники и беззвучный Bluetooth');
+      r.mode = 'a'; prev = cur; cur = r; draw(); report();
     } catch (e) {
       $('diag').innerHTML = '';
       const s = document.createElement('span'); s.className = 'bad'; s.textContent = 'Ошибка: ' + (e.message || e);
@@ -288,7 +371,13 @@ const DSP = (() => {
       const t = p.d.toFixed(2); g.fillText(t, Math.min(X(p.d) - 12, W - 34), Math.max(Y(p.db) - 8, 12)); }
   }
 
-  const mode = () => { const p = $('md').value === 'p'; $('npL').hidden = p; $('tsL').hidden = !p; $('pwarn').hidden = !p; go.textContent = p ? 'Слушать' : 'Пинг'; };
+  const mode = () => { const m = $('md').value, p = m === 'p', r = m === 'r';
+    $('npL').hidden = m !== 'a'; $('tsL').hidden = !p; $('pwarn').hidden = !p; $('rwarn').hidden = !r;
+    $('figA').hidden = r; $('figR').hidden = !r; $('peaks').hidden = r;
+    go.textContent = p ? 'Слушать' : r ? (running ? 'Стоп' : 'Старт') : 'Пинг'; if (r) drawRadar(); };
+  $('clr').addEventListener('click', () => { grid = new Float32Array(HB * RB); drawRadar(); });
+  $('rg').addEventListener('change', () => { grid = new Float32Array(HB * RB); drawRadar(); });
+  new ResizeObserver(drawRadar).observe(rv);
   $('md').addEventListener('change', mode);
   go.addEventListener('click', ping);
   $('rg').addEventListener('change', draw);
